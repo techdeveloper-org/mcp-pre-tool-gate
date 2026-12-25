@@ -118,7 +118,7 @@ All checks run in order. The first failing check short-circuits the remainder (e
 | # | Check | Level | Trigger Condition | Blocked Tools |
 |---|-------|-------|-------------------|---------------|
 | 1 | Checkpoint pending | Level 3.3 | `checkpoint-pending` flag exists for session | Write, Edit, NotebookEdit |
-| 2 | Task breakdown pending | Level 3.1 | `task-breakdown-pending` flag active (TTL 90s) | Write, Edit, NotebookEdit |
+| 2 | Task breakdown pending | Level 3.1 | `task-breakdown-pending` flag active (TTL 90s). Inactive: nothing writes this flag | Write, Edit, NotebookEdit |
 | 3 | Skill selection pending | Level 3.5 | `skill-selection-pending` flag active (TTL 90s) | Write, Edit, NotebookEdit |
 | 4 | Context read complete | Level 3.0 | `LEVEL_1_CONTEXT` step absent from flow-trace | Write, Edit, NotebookEdit |
 | 5 | Level 1 sync complete | Level 1 | `LEVEL_1_SESSION` step absent from flow-trace | Write, Edit, NotebookEdit |
