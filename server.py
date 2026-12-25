@@ -468,7 +468,12 @@ def validate_tool_call(
     idempotentHint=True, openWorldHint=False))
 @mcp_tool_handler
 def check_task_breakdown() -> str:
-    """Check if task breakdown is pending for current session."""
+    """Check if task breakdown is pending for current session.
+
+    Inactive: nothing writes the task-breakdown-pending flag, so this reports
+    nothing pending unless a flag file is created by hand. The same applies to
+    check 2 of validate_tool_call.
+    """
     try:
         session_id = _get_session_id()
         active, data = _check_flag_with_ttl("task-breakdown-pending", session_id, FLAG_TTL_SECONDS)

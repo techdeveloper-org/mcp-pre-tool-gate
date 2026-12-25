@@ -29,7 +29,7 @@ Path Standard:
 Priority chain for data directory:
     0. CLAUDE_INSIGHT_DATA_DIR environment variable (set by IDE launcher)
     1. ~/.claude/memory/ (present when Claude Memory System is installed)
-    2. ./data/ within the project root (portable/standalone mode)
+    2. ~/.claude-insight/data/ (portable/standalone mode)
 
 Module-level singletons:
     path_resolver (PathResolver): Global shared instance.
@@ -91,7 +91,7 @@ class PathResolver:
     Chooses the base data directory according to the following priority:
     0. CLAUDE_INSIGHT_DATA_DIR env var (IDE launcher override)
     1. ~/.claude/memory/ if it exists (Claude Memory System installed)
-    2. <project_root>/data/ (portable standalone mode)
+    2. ~/.claude-insight/data/ (portable standalone mode)
 
     Attributes:
         project_root (Path): Absolute path to the project root (parent of src/).
@@ -126,7 +126,7 @@ class PathResolver:
             self.has_global_memory = True
         # Priority 2: Local ./data/
         else:
-            self.base_dir = self.project_root / "data"
+            self.base_dir = Path.home() / ".claude-insight" / "data"
             self.mode = "LOCAL"
             self.has_global_memory = False
             self._ensure_local_structure()
