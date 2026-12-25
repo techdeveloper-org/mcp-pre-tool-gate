@@ -5,7 +5,7 @@
 
 # mcp-pre-tool-gate
 
-A FastMCP server that acts as a pre-execution policy enforcement gate for Claude Code tool calls. Before any file-modification tool (Write, Edit, NotebookEdit) executes, `mcp-pre-tool-gate` runs 8 sequential policy checks — verifying checkpoint state, task breakdown, skill selection, Level 1 sync completion, Level 2 standards completion, and platform safety rules — and returns an allow or block decision with actionable error messages. It also injects dynamic skill context hints based on file extension, matches tool call patterns against a known failure knowledge base to prevent common mistakes before they cascade, and validates that a general-purpose subagent dispatch carries a real, skill-carrying library persona. This server is one of 13 MCP servers in the [Claude Workflow Engine](https://github.com/techdeveloper-org/ai-native-sdlc-engine) ecosystem.
+A FastMCP server that acts as a pre-execution policy enforcement gate for Claude Code tool calls. Before any file-modification tool (Write, Edit, NotebookEdit) executes, `mcp-pre-tool-gate` runs 7 sequential policy checks — verifying checkpoint state, task breakdown, skill selection, Level 1 sync completion (warning only), and platform safety rules — and returns an allow or block decision with actionable error messages. It also injects dynamic skill context hints based on file extension, matches tool call patterns against a known failure knowledge base to prevent common mistakes before they cascade, and validates that a general-purpose subagent dispatch carries a real, skill-carrying library persona. This server is one of 13 MCP servers in the [Claude Workflow Engine](https://github.com/techdeveloper-org/ai-native-sdlc-engine) ecosystem.
 
 **No live hook triggers any of these tools.** `ai-native-sdlc-engine`'s [ADR-006](https://github.com/techdeveloper-org/ai-native-sdlc-engine/blob/main/docs/architecture/ADR-006-hook-free-execution.md) (Hook-Free Execution Model, executed 2026-08-04) removed the `PreToolUse`/`PostToolUse`/`UserPromptSubmit` hook registrations from `~/.claude/settings.json` to eliminate their per-tool-call latency. Every tool in this server — including `validate_tool_call` and `validate_agent_dispatch` — is explicitly invoked by the orchestrating Claude Code session as a deliberate, on-demand self-check, not triggered automatically by any live hook. Enforcement is opt-in: a session that never calls these tools gets no policy checks. See the "How It Works" section below for what an explicit call looks like in practice.
 
@@ -37,7 +37,7 @@ A FastMCP server that acts as a pre-execution policy enforcement gate for Claude
 - **Failure KB pattern matching** — scans a JSON knowledge base of known failure patterns and returns non-blocking, actionable hints (e.g., Edit old_string contains line number prefix; Grep missing head_limit)
 - **Windows platform safety** — blocks Windows-only shell commands in Bash (del, copy, xcopy, dir, move, etc.) and blocks non-ASCII content in `.py` files (cp1252 safety)
 - **Session-scoped flag system** — enforcement flags are scoped to the active session ID and auto-expire via configurable TTL (default 90 seconds) and age limits (default 60 minutes)
-- **Flow-trace awareness** — reads `flow-trace.json` to verify Level 1 sync and Level 2 standards pipeline steps completed; fails open if no trace is found
+- **Flow-trace awareness** — reads `flow-trace.json` to report missing Level 1 context and session steps as warnings; silent if no trace is found
 - **Agent-persona dispatch validation** — `validate_agent_dispatch` checks a proposed general-purpose `Agent`/`Task` dispatch for a real `---persona---` block, that its declared `skills:` are actually carried (matching `skills/<name>/SKILL.md` read instructions in the prompt body), and — when a `claude-global-library` `knowledge-graph/_master/agents_all.json` registry can be resolved — that the declared skill set matches the named agent's real mandatory set. Fail-open by design when the registry can't be found; escape hatches (`[GENERIC-OK]`, skill/agent-authoring auto-exemption) preserved from the original hook-era policy
 - **Zero-configuration startup** — paths resolved automatically via `path_resolver.py`; no required environment variables for basic operation
 - **FastMCP stdio transport** — standard MCP JSON-RPC over stdio; works with any MCP-compatible client
@@ -120,13 +120,12 @@ All checks run in order. The first failing check short-circuits the remainder (e
 | 1 | Checkpoint pending | Level 3.3 | `checkpoint-pending` flag exists for session | Write, Edit, NotebookEdit |
 | 2 | Task breakdown pending | Level 3.1 | `task-breakdown-pending` flag active (TTL 90s) | Write, Edit, NotebookEdit |
 | 3 | Skill selection pending | Level 3.5 | `skill-selection-pending` flag active (TTL 90s) | Write, Edit, NotebookEdit |
-| 4 | Context read complete | Level 3.0 | `LEVEL_1_CONTEXT` step absent from flow-trace | Write, Edit, NotebookEdit |
-| 5 | Level 1 sync complete | Level 1 | `LEVEL_1_SESSION` step absent from flow-trace | Write, Edit, NotebookEdit |
-| 6 | Level 2 standards complete | Level 2 | `LEVEL_2_STANDARDS` step absent from flow-trace | Write, Edit, NotebookEdit |
-| 7 | Bash Windows command blocking | Level 3.7 | Command starts with a Windows-only shell command | Bash (Windows only) |
-| 8 | Python Unicode blocking | Level 3.7 | Non-ASCII content written to a `.py` file | Write, Edit (Windows only) |
+| 4 | Context read recorded | Level 3.0 | `LEVEL_1_CONTEXT` step absent from flow-trace | None (warning) |
+| 5 | Level 1 sync recorded | Level 1 | `LEVEL_1_SESSION` step absent from flow-trace | None (warning) |
+| 6 | Bash Windows command blocking | Level 3.7 | Command starts with a Windows-only shell command | Bash (Windows only) |
+| 7 | Python Unicode blocking | Level 3.7 | Non-ASCII content written to a `.py` file | Write, Edit (Windows only) |
 
-**Fail-open behaviour for checks 4-6:** If no `flow-trace.json` exists for the current session, these three checks are skipped and the tool call is allowed. This prevents blocking during the very first pipeline run before any trace has been written.
+**Checks 4-5 never block.** A missing step is returned in `warnings` on Write, Edit and NotebookEdit. Without a `flow-trace.json` for the session there is no warning either. The session is the one in the engine's `memory/.current-session.json` pointer, else the server's own session file.
 
 **Flag TTL:** Flags 2 and 3 use a short TTL (90 seconds by default). Flags older than `CHECKPOINT_MAX_AGE_MINUTES` (60 minutes) are auto-deleted on access.
 
@@ -136,10 +135,10 @@ All checks run in order. The first failing check short-circuits the remainder (e
 
 | Tool | Description | Key Parameters |
 |------|-------------|----------------|
-| `validate_tool_call` | Run all 8 policy checks and return allow/block decision with reason and hints | `tool_name` (str, required), `tool_input` (JSON string, default `{}`) |
+| `validate_tool_call` | Run all 7 policy checks and return allow/block decision with reason and hints | `tool_name` (str, required), `tool_input` (JSON string, default `{}`) |
 | `check_task_breakdown` | Check whether the task-breakdown-pending flag is active for the current session | None |
 | `check_skill_selected` | Check whether the skill-selection-pending flag is active and return the required skill name | None |
-| `check_level_completion` | Inspect flow-trace to verify Level 1 and/or Level 2 pipeline steps completed | `level` (str: `"level1"` \| `"level2"` \| `"all"`, default `"all"`) |
+| `check_level_completion` | Inspect flow-trace to verify Level 1 pipeline steps completed | `level` (str: `"level1"` \| `"all"`, default `"all"`) |
 | `get_enforcer_state` | Snapshot of all enforcement flags, pipeline completion status, blocked tool sets, and always-allowed tool sets | None |
 | `check_failure_patterns` | Match a tool call against known failure patterns (from `failure-kb.json`) and return non-blocking hints | `tool_name` (str, required), `tool_input` (JSON string, default `{}`) |
 | `get_dynamic_skill_hint` | Return the suggested skill/agent name based on a file's extension | `file_path` (str, required) |
@@ -222,7 +221,8 @@ Enforcement flags are written by the `pre-tool-enforcer.py` hook (or the `mcp-pr
 ### Flow Trace Location
 
 ```
-~/.claude/logs/sessions/{session_id}/flow-trace.json
+<engine home>/memory/logs/sessions/{session_id}/flow-trace.json
+# engine home: SDLC_HOME, else CLAUDE_HOME, else ~/.sdlc or ~/.claude
 ```
 
 The server reads the last entry in this file (if it is a list) or the entire document (if it is an object) to check pipeline step completion.
@@ -434,8 +434,7 @@ Session explicitly calls mcp__pre-tool-gate__validate_agent_dispatch(
   },
   "pipeline": {
     "trace_exists": true,
-    "level1_complete": true,
-    "level2_complete": false
+    "level1_complete": true
   },
   "blocked_tools": ["Edit", "NotebookEdit", "Write"],
   "always_allowed": ["Glob", "Grep", "Read", "Task", "WebFetch", "WebSearch"]
@@ -448,7 +447,7 @@ Session explicitly calls mcp__pre-tool-gate__validate_agent_dispatch(
 
 ```
 mcp-pre-tool-gate/
-├── server.py               # FastMCP server — 9 tools, 8 policy checks + agent-persona dispatch validation
+├── server.py               # FastMCP server — 9 tools, 7 policy checks + agent-persona dispatch validation
 ├── input_validator.py      # Input sanitization (null-byte strip, length limits)
 ├── rate_limiter.py         # Token bucket rate limiter (optional enforcement)
 ├── mcp_errors.py           # MCP-specific error types
