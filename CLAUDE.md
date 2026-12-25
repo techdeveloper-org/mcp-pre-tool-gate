@@ -8,7 +8,7 @@
 
 ## What This Server Does
 
-Pre-execution policy enforcement gate for Claude Code. Validates all tool calls before execution, enforces 8 policy checks, provides dynamic skill hints, and detects failure patterns. Consolidates 2,027 LOC from pre-tool-enforcer.py into a FastMCP server.
+Pre-execution policy enforcement gate for Claude Code. Validates all tool calls before execution, runs 7 policy checks, provides dynamic skill hints, and detects failure patterns. Consolidates 2,027 LOC from pre-tool-enforcer.py into a FastMCP server.
 
 ---
 
@@ -27,7 +27,7 @@ Run via `python server.py` — communicates over stdio using the MCP protocol.
 - `validate_tool_call` — Run all 8 pre-execution policy checks on a proposed tool call
 - `check_task_breakdown` — Verify task has been broken into trackable phases/steps
 - `check_skill_selected` — Confirm appropriate skill has been selected for the task
-- `check_level_completion` — Check Level 1/2 pipeline stages are complete
+- `check_level_completion` — Check Level 1 pipeline stages are complete
 - `get_enforcer_state` — Retrieve current enforcement flags and session state
 - `check_failure_patterns` — Match against known failure patterns to provide hints
 - `get_dynamic_skill_hint` — Return dynamic skill recommendation for current context

@@ -2,16 +2,15 @@
 Pre-Tool Gate MCP Server - Policy enforcement before every tool call.
 
 Consolidates pre-tool-enforcer.py (2,027 LOC) into a FastMCP server.
-Enforces 8 policy checks before allowing Write/Edit/NotebookEdit:
+Runs 7 policy checks before allowing Write/Edit/NotebookEdit:
 
 1. Checkpoint review pending (Level 3.3)
 2. Task breakdown pending (Level 3.1) - TaskCreate must be called first
 3. Skill/agent selection pending (Level 3.5) - Skill must be invoked first
-4. Context read complete (Level 3.0) - Project context must be read
-5. Level 1 sync complete - Session/context sync done
-6. Level 2 standards complete - Standards loaded
-7. Bash Windows command blocking (Level 3.7) - Block del/copy/dir/xcopy
-8. Python Unicode blocking (Level 3.7) - Block non-ASCII in .py on Windows
+4. Context read recorded (Level 3.0) - warning only
+5. Level 1 session sync recorded - warning only
+6. Bash Windows command blocking (Level 3.7) - Block del/copy/dir/xcopy
+7. Python Unicode blocking (Level 3.7) - Block non-ASCII in .py on Windows
 
 Also provides:
 - Dynamic skill context hints (file extension -> skill suggestion)
@@ -303,11 +302,44 @@ def _check_flag_with_ttl(flag_name: str, session_id: str, ttl_seconds: int = 90)
     return True, data
 
 
+def _engine_home() -> Path:
+    """Return the home folder the engine writes under.
+
+    Mirrors ai-native-sdlc-engine's path resolver: SDLC_HOME, then CLAUDE_HOME,
+    then ~/.sdlc when it exists or ~/.claude does not, else ~/.claude.
+    """
+    for name in ("SDLC_HOME", "CLAUDE_HOME"):
+        if os.environ.get(name):
+            return Path(os.environ[name])
+    sdlc, claude = Path.home() / ".sdlc", Path.home() / ".claude"
+    return sdlc if sdlc.exists() or not claude.exists() else claude
+
+
+def _trace_session_id() -> str:
+    """Return the session whose flow-trace should be read.
+
+    The engine's session pointer (memory/.current-session.json under CLAUDE_HOME
+    or ~/.claude) wins; the server's own resolver is the fallback. Flag checks
+    keep using that resolver only.
+    """
+    home = Path(os.environ.get("CLAUDE_HOME") or Path.home() / ".claude")
+    pointer = home / "memory" / ".current-session.json"
+    return SessionIdResolver._read_session_id(pointer, "current_session_id") or _get_session_id()
+
+
 def _load_flow_trace(session_id: str) -> Optional[dict]:
-    """Load latest flow-trace entry for session."""
-    if not session_id:
+    """Load the flow-trace the engine wrote for a session.
+
+    Args:
+        session_id: Session folder name; anything holding a path separator is
+            ignored.
+
+    Returns:
+        The trace, or None when there is none to read.
+    """
+    if not session_id or Path(session_id).name != session_id:
         return None
-    trace_file = LOGS_PATH / session_id / "flow-trace.json"
+    trace_file = _engine_home() / "memory" / "logs" / "sessions" / session_id / "flow-trace.json"
     if not trace_file.exists():
         return None
     try:
@@ -353,11 +385,10 @@ def validate_tool_call(
     1. Checkpoint pending (Level 3.3)
     2. Task breakdown pending (Level 3.1)
     3. Skill selection pending (Level 3.5)
-    4. Context read complete (Level 3.0)
-    5. Level 1 sync complete
-    6. Level 2 standards complete
-    7. Bash Windows command blocking (Level 3.7)
-    8. Python Unicode blocking (Level 3.7)
+    4. Context read recorded (Level 3.0), warning only
+    5. Level 1 session sync recorded, warning only
+    6. Bash Windows command blocking (Level 3.7)
+    7. Python Unicode blocking (Level 3.7)
 
     Args:
         tool_name: Tool being called (Write, Edit, Bash, Read, Grep, etc.)
@@ -371,6 +402,7 @@ def validate_tool_call(
     session_id = _get_session_id()
     hints = []
     blocks = []
+    warnings = []
 
     # Always-allowed tools skip blocking checks
     if tool_name in ALWAYS_ALLOWED:
@@ -379,6 +411,7 @@ def validate_tool_call(
             "tool": tool_name,
             "hints": [],
             "blocks": [],
+            "warnings": [],
             "reason": "Tool is always allowed"
         })
 
@@ -402,17 +435,15 @@ def validate_tool_call(
                 skill = data.get("required_skill", "unknown") if data else "unknown"
                 blocks.append(f"Skill selection pending - invoke '{skill}' before {tool_name}")
 
-        # Check 4-6: Flow-trace pipeline checks (fail-open if no trace)
-        if not blocks:
-            trace = _load_flow_trace(session_id)
-            if trace:
-                if not _pipeline_step_present(trace, "LEVEL_1_CONTEXT") and \
-                   not _pipeline_step_present(trace, "LEVEL_1_SESSION"):
-                    blocks.append("Level 1 Sync System not complete yet")
-                elif not _pipeline_step_present(trace, "LEVEL_2_STANDARDS"):
-                    blocks.append("Level 2 Standards System not complete yet")
+        # Check 4-5: Flow-trace checks, warning only (silent if no trace)
+        trace = _load_flow_trace(_trace_session_id())
+        if trace:
+            if not _pipeline_step_present(trace, "LEVEL_1_CONTEXT"):
+                warnings.append("Flow-trace records no project context read (LEVEL_1_CONTEXT)")
+            if not _pipeline_step_present(trace, "LEVEL_1_SESSION"):
+                warnings.append("Flow-trace records no session sync (LEVEL_1_SESSION)")
 
-    # Check 7: Bash Windows commands
+    # Check 6: Bash Windows commands
     if tool_name == "Bash" and sys.platform == "win32":
         command = params.get("command", "").strip().lower()
         for blocked_cmd in WINDOWS_BLOCKED_CMDS:
@@ -420,7 +451,7 @@ def validate_tool_call(
                 blocks.append(f"Windows command '{blocked_cmd.strip()}' blocked - use Unix equivalent")
                 break
 
-    # Check 8: Python Unicode blocking
+    # Check 7: Python Unicode blocking
     if tool_name in ("Write", "Edit") and sys.platform == "win32":
         file_path = params.get("file_path", "")
         content = params.get("content", "") or params.get("new_string", "")
@@ -454,7 +485,8 @@ def validate_tool_call(
         "session_id": session_id,
         "hints": hints,
         "blocks": blocks,
-        "checks_run": 8 if tool_name in BLOCKED_TOOLS else 2,
+        "warnings": warnings,
+        "checks_run": 7 if tool_name in BLOCKED_TOOLS else 2,
         "reason": blocks[0] if blocks else "All checks passed"
     })
 
@@ -515,16 +547,15 @@ def check_skill_selected() -> str:
 @mcp_tool_handler
 def check_level_completion(
     level: Annotated[str, Field(
-        description="Which pipeline levels to report on: 'level1', 'level2', "
-                    "or 'all'.")] = "all",
+        description="Which pipeline levels to report on: 'level1' or 'all'.")] = "all",
 ) -> str:
     """Check if pipeline levels are complete in flow-trace.
 
     Args:
-        level: 'level1', 'level2', or 'all'
+        level: 'level1' or 'all'
     """
     try:
-        session_id = _get_session_id()
+        session_id = _trace_session_id()
         trace = _load_flow_trace(session_id)
 
         if not trace:
@@ -537,7 +568,6 @@ def check_level_completion(
 
         l1_context = _pipeline_step_present(trace, "LEVEL_1_CONTEXT")
         l1_session = _pipeline_step_present(trace, "LEVEL_1_SESSION")
-        l2_standards = _pipeline_step_present(trace, "LEVEL_2_STANDARDS")
 
         return to_json({
             "success": True,
@@ -546,9 +576,7 @@ def check_level_completion(
             "level1_context": l1_context,
             "level1_session": l1_session,
             "level1_complete": l1_context and l1_session,
-            "level2_standards": l2_standards,
-            "level2_complete": l2_standards,
-            "all_complete": l1_context and l1_session and l2_standards
+            "all_complete": l1_context and l1_session
         })
     except Exception as e:
         return to_json({"success": False, "error": str(e)})
@@ -570,7 +598,7 @@ def get_enforcer_state() -> str:
         checkpoint = _find_flag("checkpoint-pending", session_id)
         task_active, task_data = _check_flag_with_ttl("task-breakdown-pending", session_id, FLAG_TTL_SECONDS)
         skill_active, skill_data = _check_flag_with_ttl("skill-selection-pending", session_id, FLAG_TTL_SECONDS)
-        trace = _load_flow_trace(session_id)
+        trace = _load_flow_trace(_trace_session_id())
 
         return to_json({
             "success": True,
@@ -586,8 +614,7 @@ def get_enforcer_state() -> str:
                 "level1_complete": (
                     _pipeline_step_present(trace, "LEVEL_1_CONTEXT") and
                     _pipeline_step_present(trace, "LEVEL_1_SESSION")
-                ) if trace else False,
-                "level2_complete": _pipeline_step_present(trace, "LEVEL_2_STANDARDS") if trace else False
+                ) if trace else False
             },
             "blocked_tools": sorted(BLOCKED_TOOLS),
             "always_allowed": sorted(ALWAYS_ALLOWED)
